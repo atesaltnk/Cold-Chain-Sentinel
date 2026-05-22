@@ -19,8 +19,7 @@ export default function RootLayout({
         <Nav />
         <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6">{children}</main>
         <footer className="max-w-7xl mx-auto px-4 sm:px-6 py-10 text-xs text-slate-400/80">
-          Cold-Chain Sentinel · sensor-to-cloud monitoring · built as a weekly
-          engineering portfolio project
+          Cold-Chain Sentinel · Sensor-to-cloud monitoring · 
         </footer>
       </body>
     </html>
