@@ -1,28 +1,23 @@
 import type { RiskScore, Shipment } from "./types";
-import { getDb } from "./db";
+import { queryAll, queryOne } from "./db";
 
 // Weighted scoring across recent excursions, alert volume,
 // sensor staleness and battery health. 0 = healthy, 100 = critical.
-export function computeRisk(shipment: Shipment): RiskScore {
-  const db = getDb();
+export async function computeRisk(shipment: Shipment): Promise<RiskScore> {
   const factors: string[] = [];
   let score = 0;
 
-  const recentExcursion = db
-    .prepare(
-      `SELECT
-         AVG(CASE WHEN temp_c > ? OR temp_c < ? THEN 1.0 ELSE 0.0 END) AS rate,
-         COUNT(*) AS n
-       FROM readings
-       WHERE shipment_id = ?
-         AND recorded_at >= datetime('now', '-30 minutes')`
-    )
-    .get(shipment.max_temp_c, shipment.min_temp_c, shipment.id) as {
-      rate: number | null;
-      n: number;
-    };
+  const recentExcursion = await queryOne<{ rate: number | null; n: number }>(
+    `SELECT
+       AVG(CASE WHEN temp_c > ? OR temp_c < ? THEN 1.0 ELSE 0.0 END) AS rate,
+       COUNT(*) AS n
+     FROM readings
+     WHERE shipment_id = ?
+       AND recorded_at >= datetime('now', '-30 minutes')`,
+    [shipment.max_temp_c, shipment.min_temp_c, shipment.id]
+  );
 
-  if (recentExcursion.n > 0 && recentExcursion.rate !== null) {
+  if (recentExcursion && recentExcursion.n > 0 && recentExcursion.rate !== null) {
     const r = recentExcursion.rate;
     if (r > 0) {
       const pts = Math.min(45, Math.round(r * 60));
@@ -34,16 +29,15 @@ export function computeRisk(shipment: Shipment): RiskScore {
     score += 15;
   }
 
-  const alerts = db
-    .prepare(
-      `SELECT severity, COUNT(*) AS n
-       FROM alerts
-       WHERE shipment_id = ?
-         AND created_at >= datetime('now', '-2 hours')
-         AND acknowledged = 0
-       GROUP BY severity`
-    )
-    .all(shipment.id) as Array<{ severity: string; n: number }>;
+  const alerts = await queryAll<{ severity: string; n: number }>(
+    `SELECT severity, COUNT(*) AS n
+     FROM alerts
+     WHERE shipment_id = ?
+       AND created_at >= datetime('now', '-2 hours')
+       AND acknowledged = 0
+     GROUP BY severity`,
+    [shipment.id]
+  );
 
   for (const a of alerts) {
     if (a.severity === "critical") {
@@ -57,14 +51,13 @@ export function computeRisk(shipment: Shipment): RiskScore {
     }
   }
 
-  const battery = db
-    .prepare(
-      `SELECT MIN(battery_pct) AS min_bat
-       FROM sensors WHERE shipment_id = ?`
-    )
-    .get(shipment.id) as { min_bat: number | null };
+  const battery = await queryOne<{ min_bat: number | null }>(
+    `SELECT MIN(battery_pct) AS min_bat
+     FROM sensors WHERE shipment_id = ?`,
+    [shipment.id]
+  );
 
-  if (battery.min_bat !== null) {
+  if (battery && battery.min_bat !== null) {
     if (battery.min_bat <= 10) {
       score += 12;
       factors.push(`Sensor battery ${battery.min_bat.toFixed(0)}% (+12)`);
@@ -74,17 +67,16 @@ export function computeRisk(shipment: Shipment): RiskScore {
     }
   }
 
-  const stale = db
-    .prepare(
-      `SELECT COUNT(*) AS n
-       FROM sensors
-       WHERE shipment_id = ?
-         AND (last_seen_at IS NULL
-              OR last_seen_at < datetime('now', '-5 minutes'))`
-    )
-    .get(shipment.id) as { n: number };
+  const stale = await queryOne<{ n: number }>(
+    `SELECT COUNT(*) AS n
+     FROM sensors
+     WHERE shipment_id = ?
+       AND (last_seen_at IS NULL
+            OR last_seen_at < datetime('now', '-5 minutes'))`,
+    [shipment.id]
+  );
 
-  if (stale.n > 0) {
+  if (stale && stale.n > 0) {
     const pts = Math.min(20, stale.n * 8);
     score += pts;
     factors.push(`${stale.n} sensor${stale.n > 1 ? "s" : ""} offline (+${pts})`);

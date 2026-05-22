@@ -1,5 +1,5 @@
 import type { Alert, AlertKind, AlertSeverity, Reading, Shipment } from "./types";
-import { getDb } from "./db";
+import { queryAll, queryOne, run } from "./db";
 import { publish } from "./events";
 
 const SPIKE_DELTA_C = 4; // sudden change vs. previous reading
@@ -14,8 +14,7 @@ interface DetectInput {
 }
 
 // Stateless evaluator: pulls history from DB to decide severity.
-export function detectAndPersist({ shipment, reading, batteryPct }: DetectInput): Alert[] {
-  const db = getDb();
+export async function detectAndPersist({ shipment, reading, batteryPct }: DetectInput): Promise<Alert[]> {
   const created: Alert[] = [];
   const ts = reading.recorded_at;
 
@@ -29,11 +28,10 @@ export function detectAndPersist({ shipment, reading, batteryPct }: DetectInput)
 
   if (out) {
     // Count recent consecutive out-of-band readings on this sensor
-    const recent = db
-      .prepare(
-        `SELECT temp_c FROM readings WHERE sensor_id = ? ORDER BY recorded_at DESC LIMIT ?`
-      )
-      .all(reading.sensor_id, SUSTAINED_WINDOW_READINGS) as Array<{ temp_c: number }>;
+    const recent = await queryAll<{ temp_c: number }>(
+      `SELECT temp_c FROM readings WHERE sensor_id = ? ORDER BY recorded_at DESC LIMIT ?`,
+      [reading.sensor_id, SUSTAINED_WINDOW_READINGS]
+    );
 
     let consecutive = 1;
     for (const r of recent) {
@@ -54,7 +52,7 @@ export function detectAndPersist({ shipment, reading, batteryPct }: DetectInput)
         : `Temperature ${reading.temp_c.toFixed(1)}°C below min ${shipment.min_temp_c}°C by ${delta}°C`;
 
     created.push(
-      insertAlert({
+      await insertAlert({
         shipment_id: shipment.id,
         sensor_id: reading.sensor_id,
         kind: out.kind,
@@ -68,18 +66,17 @@ export function detectAndPersist({ shipment, reading, batteryPct }: DetectInput)
   }
 
   // 2) Spike detection vs. immediately previous reading (same sensor)
-  const prev = db
-    .prepare(
-      `SELECT temp_c, recorded_at FROM readings
-       WHERE sensor_id = ? AND id != ? ORDER BY recorded_at DESC LIMIT 1`
-    )
-    .get(reading.sensor_id, reading.id) as { temp_c: number; recorded_at: string } | undefined;
+  const prev = await queryOne<{ temp_c: number; recorded_at: string }>(
+    `SELECT temp_c, recorded_at FROM readings
+     WHERE sensor_id = ? AND id != ? ORDER BY recorded_at DESC LIMIT 1`,
+    [reading.sensor_id, reading.id]
+  );
 
   if (prev) {
     const delta = Math.abs(reading.temp_c - prev.temp_c);
     if (delta >= SPIKE_DELTA_C) {
       created.push(
-        insertAlert({
+        await insertAlert({
           shipment_id: shipment.id,
           sensor_id: reading.sensor_id,
           kind: "temp_spike",
@@ -97,7 +94,7 @@ export function detectAndPersist({ shipment, reading, batteryPct }: DetectInput)
   if (typeof batteryPct === "number") {
     if (batteryPct <= BATTERY_CRIT_PCT) {
       created.push(
-        insertAlert({
+        await insertAlert({
           shipment_id: shipment.id,
           sensor_id: reading.sensor_id,
           kind: "battery_low",
@@ -110,7 +107,7 @@ export function detectAndPersist({ shipment, reading, batteryPct }: DetectInput)
       );
     } else if (batteryPct <= BATTERY_WARN_PCT) {
       created.push(
-        insertAlert({
+        await insertAlert({
           shipment_id: shipment.id,
           sensor_id: reading.sensor_id,
           kind: "battery_low",
@@ -128,22 +125,12 @@ export function detectAndPersist({ shipment, reading, batteryPct }: DetectInput)
   return created;
 }
 
-function insertAlert(a: Omit<Alert, "id" | "acknowledged">): Alert {
-  const db = getDb();
-  const stmt = db.prepare(`
-    INSERT INTO alerts
-      (shipment_id, sensor_id, kind, severity, message, value, threshold, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  const info = stmt.run(
-    a.shipment_id,
-    a.sensor_id,
-    a.kind,
-    a.severity,
-    a.message,
-    a.value,
-    a.threshold,
-    a.created_at
+async function insertAlert(a: Omit<Alert, "id" | "acknowledged">): Promise<Alert> {
+  const info = await run(
+    `INSERT INTO alerts
+       (shipment_id, sensor_id, kind, severity, message, value, threshold, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [a.shipment_id, a.sensor_id, a.kind, a.severity, a.message, a.value, a.threshold, a.created_at]
   );
   return { ...a, id: Number(info.lastInsertRowid), acknowledged: 0 };
 }

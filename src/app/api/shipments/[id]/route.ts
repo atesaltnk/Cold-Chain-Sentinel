@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import { queryAll, queryOne } from "@/lib/db";
 import { computeRisk } from "@/lib/risk";
-import type { Reading, Sensor, Shipment } from "@/lib/types";
+import type { Alert, Reading, Sensor, Shipment } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,31 +10,30 @@ export async function GET(
   _req: Request,
   { params }: { params: { id: string } }
 ) {
-  const db = getDb();
-  const shipment = db
-    .prepare("SELECT * FROM shipments WHERE id = ?")
-    .get(params.id) as Shipment | undefined;
+  const shipment = await queryOne<Shipment>(
+    "SELECT * FROM shipments WHERE id = ?",
+    [params.id]
+  );
   if (!shipment) return NextResponse.json({ error: "not_found" }, { status: 404 });
 
-  const sensors = db
-    .prepare("SELECT * FROM sensors WHERE shipment_id = ? ORDER BY id")
-    .all(params.id) as Sensor[];
+  const sensors = await queryAll<Sensor>(
+    "SELECT * FROM sensors WHERE shipment_id = ? ORDER BY id",
+    [params.id]
+  );
 
-  const readings = db
-    .prepare(
-      `SELECT * FROM readings WHERE shipment_id = ?
-       ORDER BY recorded_at DESC LIMIT 200`
-    )
-    .all(params.id) as Reading[];
+  const readings = await queryAll<Reading>(
+    `SELECT * FROM readings WHERE shipment_id = ?
+     ORDER BY recorded_at DESC LIMIT 200`,
+    [params.id]
+  );
 
-  const alerts = db
-    .prepare(
-      `SELECT * FROM alerts WHERE shipment_id = ?
-       ORDER BY created_at DESC LIMIT 50`
-    )
-    .all(params.id);
+  const alerts = await queryAll<Alert>(
+    `SELECT * FROM alerts WHERE shipment_id = ?
+     ORDER BY created_at DESC LIMIT 50`,
+    [params.id]
+  );
 
-  const risk = computeRisk(shipment);
+  const risk = await computeRisk(shipment);
   return NextResponse.json({
     shipment,
     sensors,

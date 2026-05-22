@@ -16,8 +16,12 @@ next-env.d.ts
 # data
 data/sentinel.db
 data/sentinel.db-journal
+data/sentinel.db-wal
+data/sentinel.db-shm
 data/*.sqlite
 data/*.sqlite-journal
+data/*.sqlite-wal
+data/*.sqlite-shm
 
 # env
 .env

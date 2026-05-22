@@ -2,7 +2,8 @@
 const nextConfig = {
   reactStrictMode: true,
   experimental: {
-    serverComponentsExternalPackages: ["better-sqlite3"]
+    // Keep libSQL's native bindings out of the bundle; required at runtime.
+    serverComponentsExternalPackages: ["@libsql/client", "libsql"]
   }
 };
 

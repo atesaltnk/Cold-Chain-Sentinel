@@ -22,7 +22,7 @@ This document explains the engineering rationale behind Cold-Chain Sentinel — 
           │
           ▼
 ┌──────────────────────┐    ┌───────────────────────────┐
-│  SQLite (WAL)        │    │  In-process EventEmitter  │
+│  libSQL / SQLite     │    │  In-process EventEmitter  │
 │  shipments / sensors │    │  (singleton)              │
 │  readings / alerts   │    └─────────┬─────────────────┘
 └──────────────────────┘              │
@@ -38,19 +38,20 @@ This document explains the engineering rationale behind Cold-Chain Sentinel — 
 ## 2. Why Next.js (full-stack, single process)?
 
 - One process = one repository = trivial local setup. The graders / interviewers should be able to clone, `npm install`, `npm run dev`, and have a working system.
-- App-router API routes give us typed handlers, streaming responses (needed for SSE), and Node-runtime escape hatches (`runtime = "nodejs"`) for `better-sqlite3`.
+- App-router API routes give us typed handlers, streaming responses (needed for SSE), and Node-runtime escape hatches (`runtime = "nodejs"`) for the libSQL client.
 - Splitting into a separate Express backend would be more "enterprise" but would double the boot time and add a CORS surface for no architectural learning.
 
-## 3. Why SQLite (not Postgres)?
+## 3. Why libSQL / SQLite (not Postgres)?
 
-For a single-machine demo, SQLite has two killer properties:
+The data layer uses **libSQL** (`@libsql/client`), the SQLite-compatible fork behind Turso. One client covers both environments:
 
-- **Zero deployment.** No daemon, no Docker, no credentials.
-- **Better-sqlite3 is synchronous** — that's actually an asset for our anomaly path. Reading the last `N` readings to decide "is this excursion sustained?" is one synchronous query rather than awaiting a network round-trip.
+- **Local dev — embedded file.** With no env vars set the client opens `file:./data/sentinel.db`. Zero deployment: no daemon, no Docker, no credentials.
+- **Production (Vercel) — remote Turso.** Set `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` and the same code talks to a hosted libSQL database over HTTP. This is what makes the app work on serverless platforms whose filesystem is read-only — a plain `better-sqlite3` file would fail there.
+- **Vercel without Turso — in-memory fallback.** If no Turso URL is set on a serverless host, the client opens an in-memory DB (`:memory:`) instead of trying to write a file to a read-only disk. The seeded demo still renders; data just doesn't persist across cold starts. `src/lib/db.ts:resolveDbUrl()` picks the right URL per environment.
+
+All DB access goes through three narrow async helpers (`queryAll`, `queryOne`, `run`) plus a memoized `getDb()` that creates the client and runs schema + seed exactly once per instance — safe across serverless cold starts.
 
 The schema (`src/lib/db.ts`) and indexes (`idx_readings_shipment_time`, `idx_readings_sensor_time`, `idx_alerts_shipment`) are written so the same shape ports cleanly to Postgres or TimescaleDB later — `readings` is already a candidate hypertable.
-
-WAL mode is enabled so reads (the dashboard) don't block writes (ingest).
 
 ## 4. Real-time: Server-Sent Events, not WebSockets
 
@@ -64,6 +65,8 @@ The data flow is one-way: server → dashboard. SSE is the right primitive when:
 A heartbeat comment (`: hb`) is sent every 25 seconds so reverse proxies don't time the connection out. The route subscribes to a process-wide singleton `EventEmitter` (cached on `globalThis` so Next.js HMR doesn't double-bind it).
 
 If the project later needs dispatcher → driver messaging, swap SSE for WebSockets behind the same `bus()` abstraction.
+
+> **Serverless caveat.** The `EventEmitter` bus is per-instance. On a single long-running server (local `npm run start`, a VM, or a container) ingest and the SSE stream share one process, so push is instant. On Vercel's serverless functions ingest and `/api/stream` may run in different instances, so events won't bridge — but the dashboard also polls every 8 s (`setInterval(reload, 8000)`), so it stays live regardless. To get instant push on serverless, replace `bus()` with Redis pub/sub (e.g. Upstash) behind the same interface.
 
 ## 5. Anomaly engine
 
@@ -113,8 +116,8 @@ The simulator (`scripts/simulator.ts`) is a deliberate part of the project, not 
 
 On a laptop:
 
-- 9 seeded sensors × 1 reading every 2 s = ~16 000 rows/hour. SQLite handles ~30× that without breaking a sweat.
-- Each ingest is one INSERT + one UPDATE + ≤3 small SELECTs + ≤3 INSERTs. Well under 5 ms on warm WAL.
+- 9 seeded sensors × 1 reading every 2 s = ~16 000 rows/hour. libSQL/SQLite handles ~30× that without breaking a sweat.
+- Each ingest is one INSERT + one UPDATE + ≤3 small SELECTs + ≤3 INSERTs — a handful of statements per reading.
 - SSE listeners are O(1) per connected dashboard.
 
 For production volumes you would (a) move `readings` to Postgres/Timescale, (b) push ingest through a queue (NATS / Kafka), and (c) replace the in-process `EventEmitter` with Redis pub/sub. The interface boundaries (`getDb()`, `bus()`) are deliberately narrow to make those swaps mechanical.
